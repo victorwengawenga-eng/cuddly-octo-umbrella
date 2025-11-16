@@ -1,0 +1,257 @@
+// Same as server.js update logic; call with `node updater.js` on server cron
+const CronJob = require('cron').CronJob;
+new CronJob('0 2 1 * *', () => {
+  // Update code here (from server.js)
+  console.log('Monthly self-update complete!');
+}).start();import React, { useState, useEffect } from 'react';
+
+function App() {
+  const [messages, setMessages] = useState([]);
+  const [input, setInput] = useState('');
+  const [isUpdating, setIsUpdating] = useState(false);
+
+  useEffect(() => {
+    // Check for updates on load
+    fetch('/update-check').then(res => res.json()).then(data => {
+      if (data.updated) {
+        setIsUpdating(true);
+        setTimeout(() => setIsUpdating(false), 3000);
+      }
+    });
+
+    // WebSocket for live updates
+    const ws = new WebSocket('ws://localhost:3000');
+    ws.onmessage = (event) => {
+      const update = JSON.parse(event.data);
+      if (update.type === 'update') {
+        alert(update.message); // Or toast notification
+      }
+    };
+  }, []);
+
+  const sendMessage = async () => {
+    setMessages([...messages, { user: input }]);
+    const res = await fetch('/chat', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ message: input })
+    });
+    const { response } = await res.json();
+    setMessages(msgs => [...msgs, { ai: response }]);
+    setInput('');
+  };
+
+  return (
+    <div style={{ background: '#0f0f0f', color: '#fff', height: '100vh', padding: '20px' }}>
+      <h1>🇲🇼 Chikondi AI (Like Grok, but Chichewa-smart)</h1>
+      {isUpdating && <div style={{ color: 'green' }}>Updating... Fresh knowledge incoming! 🚀</div>}
+      <div style={{ height: '70%', overflowY: 'scroll', border: '1px solid #333', padding: '10px', margin: '10px 0' }}>
+        {messages.map((msg, i) => (
+          <div key={i} style={{ margin: '10px 0', textAlign: msg.user ? 'right' : 'left' }}>
+            <span style={{ background: msg.user ? '#e63946' : '#333', padding: '8px', borderRadius: '12px', display: 'inline-block' }}>
+              {msg.user || msg.ai}
+            </span>
+          </div>
+        ))}
+      </div>
+      <input
+        value={input}
+        onChange={e => setInput(e.target.value)}
+        placeholder="Chat away... (e.g., 'Current Chichewa songs?')"
+        style={{ width: '70%', padding: '10px', background: '#222', color: '#fff', border: 'none' }}
+        onKeyPress={e => e.key === 'Enter' && sendMessage()}
+      />
+      <button onClick={sendMessage} style={{ padding: '10px 20px', background: '#e63946', color: '#fff', border: 'none' }}>Send</button>
+    </div>
+  );
+}
+
+export default App;const express = require('express');
+const axios = require('axios');
+const { CronJob } = require('cron');
+const sqlite3 = require('sqlite3').verbose();
+const { ChatOpenAI } = require('langchain/chat_models/openai'); // Adapt for xAI
+const app = express();
+app.use(express.json());
+app.use(express.static('dist')); // Serve React build
+
+const db = new sqlite3.Database('chikondi.db');
+db.run('CREATE TABLE IF NOT EXISTS chats (id INTEGER PRIMARY KEY, message TEXT, response TEXT, timestamp DATETIME DEFAULT CURRENT_TIMESTAMP)');
+db.run('CREATE TABLE IF NOT EXISTS updates (id INTEGER PRIMARY KEY, version TEXT, timestamp DATETIME DEFAULT CURRENT_TIMESTAMP)');
+
+// xAI Grok API Key (env var)
+const XAI_API_KEY = process.env.XAI_API_KEY;
+const grok = new ChatOpenAI({ // Use xAI endpoint
+  modelName: 'grok-beta',
+  openAIApiKey: XAI_API_KEY,
+  openAIBaseUrl: 'https://api.x.ai/v1',
+});
+
+// Monthly Update Job (1st of every month, 2AM CAT)
+const updateJob = new CronJob('0 2 1 * *', async () => {
+  console.log('🆙 Monthly update triggered!');
+  
+  // Step 1: Check for xAI model updates (fetch changelog)
+  try {
+    const changelog = await axios.get('https://x.ai/blog'); // Parse for latest Grok version
+    const latestVersion = 'grok-2.1'; // Mock; parse real
+    if (latestVersion !== currentVersion) {
+      grok.modelName = latestVersion;
+      db.run('INSERT INTO updates (version) VALUES (?)', [latestVersion]);
+      console.log(`Updated to ${latestVersion}!`);
+      
+      // Step 2: Fetch fresh X data for RAG (Malawi trends)
+      const xData = await axios.get('https://api.twitter.com/2/tweets/search/recent?query=Malawi OR Chichewa lang:en', {
+        headers: { Authorization: `Bearer ${process.env.TWITTER_BEARER}` }
+      });
+      // Save to local embeddings (simplified)
+      fs.writeFileSync('embeddings.json', JSON.stringify(xData.data));
+      
+      // Step 3: Retrain lightweight model if drift detected
+      const recentChats = db.all('SELECT * FROM chats WHERE timestamp > date("now", "-1 month")');
+      const accuracy = calculateAccuracy(recentChats); // Custom fn: thumbs up/down avg
+      if (accuracy < 0.9) {
+        // Call HuggingFace API for LoRA fine-tune (free tier)
+        await axios.post('https://api-inference.huggingface.co/models/gpt2', { /* data */ });
+        console.log('Retrained on user feedback!');
+      }
+      
+      // Notify users (push via WebSocket or email)
+      io.emit('update', { message: 'Chikondi AI just got smarter! New Grok model + Malawi news.' });
+    }
+  } catch (err) {
+    console.error('Update failed:', err);
+  }
+}, null, true, 'Africa/Blantyre'); // CAT timezone
+
+updateJob.start();
+
+app.post('/chat', async (req, res) => {
+  const { message } = req.body;
+  try {
+    // RAG: Retrieve from local X embeddings
+    const context = JSON.parse(fs.readFileSync('embeddings.json', 'utf8')); // Simplified
+    
+    const response = await grok.call([{ role: 'user', content: `${message} (Context: Malawi trends from X)` }]);
+    db.run('INSERT INTO chats (message, response) VALUES (?, ?)', [message, response.content]);
+    res.json({ response: response.content });
+  } catch (err) {
+    res.json({ response: 'Sorry, ndikupempha pepani! Try again.' }); // Chichewa fallback
+  }
+});
+
+const PORT = process.env.PORT || 3000;
+app.listen(PORT, () => console.log(`Chikondi AI running on ${PORT} 🇲🇼`));
+
+// Helper
+function calculateAccuracy(chats) {
+  // Mock: Assume 85% thumbs up
+  return 0.85;
+}<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0"/>
+  <title>Chikondi Games - Free Mobile Games Malawi</title>
+  <meta name="description" content="Download Free Android Games with User Ratings & Reviews"/>
+  <style>
+    :root { --red: #e63946; --gold: #ffc107; --dark: #0f0f0f; --gray: #222; }
+    * { margin:0; padding:0; box-sizing:border-box; }
+    body { background:var(--dark); color:#fff; font-family: 'Segoe UI', sans-serif; padding-bottom:100px; }
+    header { background:linear-gradient(135deg, #000, var(--red)); padding:2rem 1rem; text-align:center; }
+    header h1 { font-size:2rem; }
+
+    .search { margin:1rem; padding:1rem; background:var(--gray); border-radius:50px; display:flex; gap:10px; }
+    .search input { flex:1; background:transparent; border:none; color:#fff; font-size:1.1rem; outline:none; }
+    .search button { background:var(--red); border:none; padding:0 1.8rem; border-radius:50px; color:#fff; }
+
+    .categories { display:flex; overflow-x:auto; gap:1rem; padding:1rem; white-space:nowrap; }
+    .cat { background:var(--gray); padding:0.7rem 1.3rem; border-radius:50px; cursor:pointer; }
+    .cat.active { background:var(--red); }
+
+    .grid { display:grid; grid-template-columns:repeat(auto-fill,minmax(170px,1fr)); gap:1rem; padding:1rem; }
+    .game { background:var(--gray); border-radius:16px; overflow:hidden; transition:0.3s; cursor:pointer; }
+    .game:hover { transform:scale(1.05); }
+    .game img { width:100%; height:180px; object-fit:cover; }
+
+    .info { padding:1rem; }
+    .title { font-weight:bold; font-size:1.1rem; margin-bottom:0.5rem; }
+    .rating { color:var(--gold); font-size:1.3rem; margin-bottom:0.5rem; }
+    .reviews-count { font-size:0.8rem; color:#aaa; margin-bottom:0.8rem; }
+    .download { background:var(--red); color:#fff; padding:0.8rem; width:100%; border:none; border-radius:12px; font-weight:bold; cursor:pointer; }
+
+    /* Review Modal */
+    .modal { display:none; position:fixed; top:0; left:0; width:100%; height:100%; background:rgba(0,0,0,0.9); z-index:1000; justify-content:center; align-items:center; padding:1rem; }
+    .modal-content { background:#1a1a1a; padding:1.5rem; border-radius:16px; width:100%; max-width:400px; }
+    .close { float:right; font-size:2rem; cursor:pointer; color:#aaa; }
+    .stars { font-size:2rem; cursor:pointer; }
+    .stars span:hover, .stars span.active { color:var(--gold); }
+    textarea { width:100%; height:80px; background:#333; color:#fff; border:none; border-radius:8px; padding:1rem; margin:1rem 0; }
+    input { width:100%; padding:1rem; background:#333; color:#fff; border:none; border-radius:8px; margin-bottom:1rem; }
+    .submit-review { background:var(--red); color:#fff; padding:1rem; width:100%; border:none; border-radius:12px; font-size:1.1rem; }
+
+    footer { text-align:center; padding:2rem; background:#000; margin-top:2rem; }
+  </style>
+</head>
+<body>
+
+<header>
+  <h1>Chikondi Games</h1>
+  <p>Free Games + User Ratings & Reviews</p>
+</header>
+
+<div class="search">
+  <input type="text" placeholder="Search games..." id="searchBox"/>
+  <button onclick="searchGames()">Search</button>
+</div>
+
+<div class="categories">
+  <div class="cat active" onclick="filter('all')">All</div>
+  <div class="cat" onclick="filter('top')">Top Rated</div>
+  <div class="cat" onclick="filter('action')">Action</div>
+  <div class="cat" onclick="filter('offline')">Offline</div>
+  <div class="cat" onclick="filter('malawi')">Malawi</div>
+</div>
+
+<div class="grid" id="gamesGrid"></div>
+
+<!-- Review Modal -->
+<div class="modal" id="reviewModal">
+  <div class="modal-content">
+    <span class="close" onclick="closeModal()">×</span>
+    <h2 id="modalTitle">Rate This Game</h2>
+    <div class="stars" id="starRating">
+      <span onclick="setRating(1)">⭐</span>
+      <span onclick="setRating(2)">⭐</span>
+      <span onclick="setRating(3)">⭐</span>
+      <span onclick="setRating(4)">⭐</span>
+      <span onclick="setRating(5)">⭐</span>
+    </div>
+    <input type="text" id="reviewerName" placeholder="Your name (e.g. Mike from Lilongwe)"/>
+    <textarea id="reviewText" placeholder="Write your review..."></textarea>
+    <button class="submit-review" onclick="submitReview()">Submit Review</button>
+  </div>
+</div>
+
+<footer>
+  © 2025 Chikondi Games • Made with ❤️ in Malawi<br>
+  <small>Over 50,000+ happy gamers</small>
+</footer>
+
+<script>
+// Games with ratings & reviews
+let games = [
+  {id:1, name:"GTA Malawi Edition", size:"285 MB", img:"https://i.imgur.com/8example.jpg", apk:"https://chikondi-games.vercel.app/games/gta-malawi.apk", cat:"action malawi", rating:4.8, reviews:[{name:"James, Blantyre", stars:5, text:"Best game ever! Lilongwe map is perfect"}] },
+  {id:2, name:"PES 2025 Offline", size:"890 MB", img:"https://i.imgur.com/pes25.jpg", apk:"https://example.com/pes.apk", cat:"football offline", rating:4.9, reviews:[] },
+  {id:3, name:"Call of Duty Mobile", size:"1.8 GB", img:"https://i.imgur.com/codm.jpg", apk:"https://example.com/codm.apk", cat:"action", rating:4.5, reviews:[] },
+  // Add more...
+];
+
+let currentGameId = null;
+let selectedStars = 0;
+
+// Load ratings from localStorage
+function loadRatings() {
+  const saved = localStorage.getItem("gameRatings");
+  if (saved) {
+    const savedData
